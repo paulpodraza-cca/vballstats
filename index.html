@@ -142,6 +142,10 @@ header {
   flex-shrink: 0;
 }
 .back-btn { font-size: 10px; color: var(--text-dim); background: none; border: 1px solid var(--border); border-radius: 5px; cursor: pointer; font-family: 'DM Mono', monospace; padding: 3px 8px; }
+.change-server-btn { font-size: 10px; color: var(--text-dim); background: none; border: 1px solid var(--border); border-radius: 5px; cursor: pointer; font-family: 'DM Mono', monospace; padding: 3px 8px; }
+.change-server-btn:active { opacity: 0.7; }
+.next-server-pill { cursor: pointer; user-select: none; transition: all 0.15s; }
+.next-server-pill:active { transform: scale(0.96); }
 
 /* Type grid */
 .type-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; flex: 1; }
@@ -213,6 +217,17 @@ header {
 .us-team-btn:hover { border-color: var(--us); background: var(--glow-us); }
 .them-team-btn { color: var(--them); }
 .them-team-btn:hover { border-color: var(--them); background: var(--glow-them); }
+.us-team-btn.serving-active { background: var(--glow-us); border-color: var(--us); box-shadow: 0 0 10px rgba(224,64,251,0.4); }
+.them-team-btn.serving-active { background: var(--glow-them); border-color: var(--them); box-shadow: 0 0 10px rgba(245,197,66,0.4); }
+.next-server-row { display:flex; justify-content:center; min-height:18px; margin-top:2px; }
+.next-server-pill {
+  flex: 1; padding: 11px 8px; border-radius: 10px;
+  border: 2px solid var(--us); background: var(--glow-us); color: var(--us);
+  font-family: 'Bebas Neue', sans-serif; font-size: 18px; letter-spacing: 1.5px;
+  cursor: pointer; transition: all 0.1s; text-align: center;
+  box-shadow: 0 0 10px rgba(224,64,251,0.3);
+}
+.next-server-pill.them { background: var(--glow-them); color: var(--them); border-color: var(--them); box-shadow: 0 0 10px rgba(245,197,66,0.3); }
 .undo-btn { padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--text-dim); font-size: 18px; cursor: pointer; transition: all 0.1s; }
 .undo-btn:active { color: var(--loss); border-color: var(--loss); }
 
@@ -438,7 +453,10 @@ header {
     <div class="step-overlay" id="overlay-serve-result">
       <div class="step-overlay-title">
         <span id="serve-result-title">Serve result</span>
-        <button class="back-btn" onclick="cancelStep()">&#x2715; Cancel</button>
+        <div style="display:flex;gap:6px;">
+          <button class="change-server-btn" id="change-server-btn" onclick="changeServer()" style="display:none;">&#8592; Server</button>
+          <button class="back-btn" onclick="cancelStep()">&#x2715; Cancel</button>
+        </div>
       </div>
       <div class="type-grid" id="serve-result-grid"></div>
     </div>
@@ -476,18 +494,14 @@ header {
 
   <div class="bottom-controls">
     <div class="serve-label">Who is serving?</div>
-    <div class="serve-btns-row">
-      <button class="team-btn us-team-btn" id="us-team-btn" onclick="startServe('us')">CCA</button>
-      <button class="undo-btn" onclick="undoLastPoint()" title="Undo">&#8617;</button>
-      <button class="team-btn them-team-btn" id="them-team-btn" onclick="startServe('them')">OPP</button>
-    </div>
+    <div class="serve-btns-row" id="serve-btns-row"></div>
   </div>
 </div>
 
 <script>
 const POINT_TYPES = ['KILL','BLOCK','TIP','HIT ERR','PASS ERR','FREE','OUT','OTHER'];
 const ERROR_TYPES = new Set(['HIT ERR','PASS ERR']);
-const FAULT_TYPES = new Set(['HIT ERR','PASS ERR','SRV ERR']);
+const FAULT_TYPES = new Set(['HIT ERR','PASS ERR','SRV ERR','OUT']);
 
 let state = {
   usName:'CCA', themName:'Opp',
@@ -634,8 +648,6 @@ function startMatch(){
 function initMatch(){
   document.getElementById('us-name-display').textContent=state.usName;
   document.getElementById('them-name-display').textContent=state.themName;
-  document.getElementById('us-team-btn').textContent=state.usName;
-  document.getElementById('them-team-btn').textContent=state.themName;
   document.getElementById('legend-us').textContent=state.usName;
   document.getElementById('legend-them').textContent=state.themName;
   document.getElementById('pt-us-btn').textContent=state.usName;
@@ -668,13 +680,13 @@ function cancelStep(){
 /* Step 1: pick server */
 function startServe(server){
   flowServer=server; flowServingPlayer=null; flowTeam=null; flowType=null;
+  const changeBtn=document.getElementById('change-server-btn');
+  if(changeBtn) changeBtn.style.display='none';
   if(server==='us' && state.players.length>0){
-    // Show CCA player picker for server
     buildServePlayerGrid();
     document.getElementById('serve-player-title').textContent=`Who is serving for ${state.usName}?`;
     showOverlay('overlay-serve-player');
   } else {
-    // Opponent serving — go straight to serve result
     showServeResult();
   }
 }
@@ -852,6 +864,86 @@ function updateUI(){
   document.getElementById('set-history-label').textContent=state.setHistory.map(s=>`${s.usScore}-${s.themScore}`).join(' ');
   document.getElementById('graph-set-label').textContent=`Set ${state.currentSet}`;
   updateSetTabs();
+  updateServingHighlight();
+}
+function getLastServerPlayer(){
+  // Find the last known CCA serverPlayer
+  for(let i=state.points.length-1;i>=0;i--){
+    if(state.points[i].serverPlayer) return state.points[i].serverPlayer;
+  }
+  return null;
+}
+
+function updateServingHighlight(){
+  renderServeButtons();
+}
+
+function renderServeButtons(){
+  const row = document.getElementById('serve-btns-row');
+  row.innerHTML = '';
+  const isUsServing = state.serving === 'us';
+  const isThemServing = state.serving === 'them';
+  const lastPlayer = getLastServerPlayer();
+
+  // Build left side
+  if(isUsServing && state.points.length > 0){
+    // Pill replaces CCA button
+    const pill = document.createElement('button');
+    pill.className = 'next-server-pill';
+    const playerLabel = lastPlayer ? ` — #${lastPlayer}` : '';
+    pill.textContent = state.usName + ' serves' + playerLabel;
+    pill.onclick = () => quickStartServe('us', lastPlayer);
+    row.appendChild(pill);
+  } else {
+    const btn = document.createElement('button');
+    btn.className = 'team-btn us-team-btn' + (isUsServing ? ' serving-active' : '');
+    btn.id = 'us-team-btn';
+    btn.textContent = state.usName;
+    btn.onclick = () => startServe('us');
+    row.appendChild(btn);
+  }
+
+  // Undo button always in middle
+  const undo = document.createElement('button');
+  undo.className = 'undo-btn';
+  undo.title = 'Undo';
+  undo.innerHTML = '&#8617;';
+  undo.onclick = undoLastPoint;
+  row.appendChild(undo);
+
+  // Build right side
+  if(isThemServing && state.points.length > 0){
+    // Pill replaces Opp button
+    const pill = document.createElement('button');
+    pill.className = 'next-server-pill them';
+    pill.textContent = state.themName + ' serves';
+    pill.onclick = () => quickStartServe('them', null);
+    row.appendChild(pill);
+  } else {
+    const btn = document.createElement('button');
+    btn.className = 'team-btn them-team-btn' + (isThemServing ? ' serving-active' : '');
+    btn.id = 'them-team-btn';
+    btn.textContent = state.themName;
+    btn.onclick = () => startServe('them');
+    row.appendChild(btn);
+  }
+}
+
+function quickStartServe(server, playerNum){
+  // Auto-select team and last player, jump straight to result
+  flowServer = server;
+  flowServingPlayer = playerNum || null;
+  showServeResult();
+  // Show "Change Server" button only for CCA (we have players)
+  const changeBtn = document.getElementById('change-server-btn');
+  if(changeBtn) changeBtn.style.display = (server === 'us' && state.players.length > 0) ? 'inline-block' : 'none';
+}
+
+function changeServer(){
+  // Go back to player selection
+  buildServePlayerGrid();
+  document.getElementById('serve-player-title').textContent = `Who is serving for ${state.usName}?`;
+  showOverlay('overlay-serve-player');
 }
 function updateSetTabs(){
   const c=document.getElementById('set-tabs'); c.innerHTML='';
@@ -881,7 +973,7 @@ function drawGraph(){
   const total=Math.max(pts.length+5,30);
   const midY=H/2;
   const maxDelta=Math.max(15,...pts.map(p=>Math.abs(p.usScore-p.themScore)));
-  const yScale=(midY-58)/maxDelta; // room for serve bars + labels
+  const yScale=(midY-82)/maxDelta; // room for serve bars + run bars + labels
   const xStep=W/total;
 
   // Grid
@@ -961,16 +1053,16 @@ function drawGraph(){
         // Player label for this run
         const playerLabel = run.player ? `#${run.player}` : (isUs ? state.usName.substring(0,3) : state.themName.substring(0,3));
 
-        // Each point gets its own column: player# on top line, result on bottom line
+        // Each point gets its own column: player# on top line (first point only), result on bottom line
         for(let i=run.start;i<=run.end;i++){
           const px = (i+1)*xStep;
           const sr = pts[i].serveResult || '✓';
           ctx.fillStyle = color;
           ctx.font = 'bold 13px DM Mono,monospace';
           ctx.textAlign = 'center';
-          // Top line: player label
-          ctx.fillText(playerLabel, px, barY+14);
-          // Bottom line: serve result
+          // Top line: player label only on first serve of the run
+          if(i===run.start) ctx.fillText(playerLabel, px, barY+14);
+          // Bottom line: serve result every point
           ctx.fillText(sr, px, barY+BAR_H-4);
         }
       });
@@ -999,7 +1091,14 @@ function drawGraph(){
     });
 
     // ── Run streak labels ──
-    // Compute runs: consecutive points by same team
+    const BAR_H_REF = 32; // matches serve bar height
+    const RUN_BAR_H = 20;
+    const RUN_GAP = 3;
+    // CCA runs: just below top serve bar
+    // Opp runs: just above bottom serve bar
+    const runYUs = BAR_H_REF + RUN_GAP + 2;      // below CCA bar
+    const runYThem = H - BAR_H_REF - RUN_GAP - RUN_BAR_H - 2; // above Opp bar
+
     const runs=[];
     let runStart=0, runTeam=pts[0].team, runLen=1;
     for(let i=1;i<pts.length;i++){
@@ -1010,27 +1109,29 @@ function drawGraph(){
         runStart=i; runTeam=pts[i].team; runLen=1;
       }
     }
-    // Push last run
     if(runLen>=2) runs.push({start:runStart,end:pts.length-1,team:runTeam,len:runLen});
 
     runs.forEach(run=>{
-      const midI = Math.floor((run.start+run.end)/2);
-      const x1=(run.start+1)*xStep;
-      const x2=(run.end+1)*xStep;
+      const x1=(run.start+1)*xStep - xStep*0.5;
+      const x2=(run.end+1)*xStep + xStep*0.5;
       const midX=(x1+x2)/2;
       const team=run.team;
       const color=team==='us'?'#e040fb':'#f5c542';
       const glow=team==='us'?'rgba(224,64,251,0.25)':'rgba(245,197,66,0.25)';
-      // Underline bar for the run
-      const barY=team==='us'?(midY-maxDelta*yScale-18):(H-10);
+      const barY=team==='us' ? runYUs : runYThem;
       ctx.fillStyle=glow;
       ctx.beginPath();
-      ctx.roundRect(x1-2,barY,x2-x1+4,14,4);
+      ctx.roundRect(x1, barY, x2-x1, RUN_BAR_H, 4);
       ctx.fill();
+      ctx.strokeStyle=color;
+      ctx.lineWidth=0.8;
+      ctx.beginPath();
+      ctx.roundRect(x1, barY, x2-x1, RUN_BAR_H, 4);
+      ctx.stroke();
       ctx.fillStyle=color;
-      ctx.font='bold 9px DM Mono,monospace';
+      ctx.font='bold 14px DM Mono,monospace';
       ctx.textAlign='center';
-      ctx.fillText(`${run.len}x`,midX,barY+10);
+      ctx.fillText(`${run.len}x`, midX, barY+RUN_BAR_H-4);
     });
   }
 
@@ -1120,7 +1221,8 @@ function showMatchStats(){
       const pPts=allPts.filter(p=>p.team==='us'&&p.playerNum===player.num);
       const aces=pPts.filter(p=>p.type==='ACE').length;
       const kills=pPts.filter(p=>p.type==='KILL').length;
-      const errs=pPts.filter(p=>ERROR_TYPES.has(p.type||'')).length;
+      const hitErrs=pPts.filter(p=>p.type==='HIT ERR').length;
+      const passErrs=pPts.filter(p=>p.type==='PASS ERR').length;
       const blocks=pPts.filter(p=>p.type==='BLOCK').length;
       // Serve stats — look up by serverPlayer across all points
       const servePts=allPts.filter(p=>p.serverPlayer===player.num);
@@ -1133,11 +1235,12 @@ function showMatchStats(){
         <div class="psr-info"><div class="psr-name">${player.name||''}</div></div>
         <div class="psr-stats">
           <div class="psr-stat ace"><div class="val">${aces}</div><div class="lbl">ACE</div></div>
-          <div class="psr-stat kill"><div class="val">${kills}</div><div class="lbl">KILL</div></div>
-          <div class="psr-stat"><div class="val">${blocks}</div><div class="lbl">BLK</div></div>
-          <div class="psr-stat err"><div class="val">${errs}</div><div class="lbl">ERR</div></div>
           <div class="psr-stat"><div class="val" style="color:var(--win)">${srvIn}</div><div class="lbl">SRV IN</div></div>
           <div class="psr-stat err"><div class="val">${srvErr}</div><div class="lbl">SRV ERR</div></div>
+          <div class="psr-stat kill"><div class="val">${kills}</div><div class="lbl">KILL</div></div>
+          <div class="psr-stat err"><div class="val">${hitErrs}</div><div class="lbl">HIT ERR</div></div>
+          <div class="psr-stat err"><div class="val">${passErrs}</div><div class="lbl">PASS ERR</div></div>
+          <div class="psr-stat"><div class="val">${blocks}</div><div class="lbl">BLK</div></div>
         </div>`;
       body.appendChild(row);
     });
