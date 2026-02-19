@@ -1,9 +1,31 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Game Graph</title>
+
+<!-- PWA: iOS home screen support -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Game Graph">
+<meta name="theme-color" content="#0a0c0f">
+
+<!-- PWA manifest (inline as data URI) -->
+<link rel="manifest" href="data:application/json,{
+  %22name%22:%22Game Graph%22,
+  %22short_name%22:%22Game Graph%22,
+  %22start_url%22:%22.%22,
+  %22display%22:%22standalone%22,
+  %22background_color%22:%22%230a0c0f%22,
+  %22theme_color%22:%22%230a0c0f%22,
+  %22icons%22:[{
+    %22src%22:%22data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' fill='%230a0c0f'/%3E%3Cpolyline points='40,256 120,180 200,300 280,120 360,220 440,140' fill='none' stroke='%23e040fb' stroke-width='32' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E%22,
+    %22sizes%22:%22512x512%22,
+    %22type%22:%22image/svg+xml%22
+  }]
+}">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600&display=swap');
 
@@ -400,10 +422,6 @@ header {
       </div>
     </div>
     <canvas id="graph-canvas"></canvas>
-    <div class="point-strip-wrap">
-      <div class="point-strip" id="point-strip"></div>
-    </div>
-
     <!-- STATS FAB -->
     <button class="stats-fab" onclick="showMatchStats()">&#x25BA; Stats</button>
 
@@ -469,6 +487,7 @@ header {
 <script>
 const POINT_TYPES = ['KILL','BLOCK','TIP','HIT ERR','PASS ERR','FREE','OUT','OTHER'];
 const ERROR_TYPES = new Set(['HIT ERR','PASS ERR']);
+const FAULT_TYPES = new Set(['HIT ERR','PASS ERR','SRV ERR']);
 
 let state = {
   usName:'CCA', themName:'Opp',
@@ -745,15 +764,21 @@ function buildTypeGrid(){
 }
 function selectPointType(t){
   flowType=t;
-  // Only show player picker for CCA points and if we have players
-  if(flowTeam==='us' && state.players.length>0){
+  const isError = t && FAULT_TYPES.has(t);
+  const isCcaAction = t==='KILL' || t==='BLOCK' || t==='TIP' || t==='FREE';
+  // Show CCA player picker when:
+  // - CCA won AND it's a CCA action (KILL or BLOCK)
+  // - Opp won AND it IS a CCA error (fault by CCA player)
+  const needPlayer = state.players.length>0 && (
+    (flowTeam==='us' && isCcaAction) ||
+    (flowTeam==='them' && isError)
+  );
+  if(needPlayer){
     buildPointPlayerGrid();
     document.getElementById('point-player-title').textContent=`Which ${state.usName} player?`;
     showOverlay('overlay-point-player');
   } else {
-    // Opponent point or no players — commit immediately
-    const newServer = flowTeam; // winner serves next
-    commitPoint(flowTeam, flowType, null, newServer);
+    commitPoint(flowTeam, flowType, null, flowTeam);
   }
 }
 function backToPointReason(){
@@ -783,15 +808,20 @@ function buildPointPlayerGrid(){
 function commitPoint(team, type, playerNum, newServer){
   if(team==='us') state.usScore++; else state.themScore++;
   state.rally++;
+  // Determine serve result for this point
+  let serveResult = null;
+  if(type==='ACE') serveResult='A';
+  else if(type==='SRV ERR') serveResult='E';
+  else serveResult='✓';
   state.points.push({team, type, playerNum,
     usScore:state.usScore, themScore:state.themScore,
-    rally:state.rally, serving:state.serving});
+    rally:state.rally, serving:state.serving,
+    serveResult, serverPlayer:flowServingPlayer});
   // Update who serves next
   state.serving = newServer || team;
   // Reset flow
   flowServer=null; flowServingPlayer=null; flowTeam=null; flowType=null;
   hideOverlays(); updateUI(); drawGraph();
-  document.getElementById('point-strip').scrollLeft=9999;
   const target=state.currentSet===5?15:25;
   const us=state.usScore, them=state.themScore;
   if((us>=target||them>=target)&&Math.abs(us-them)>=2){
@@ -821,7 +851,7 @@ function updateUI(){
   document.getElementById('them-serve-dot').className='serve-dot'+(state.serving==='them'?' serving':'');
   document.getElementById('set-history-label').textContent=state.setHistory.map(s=>`${s.usScore}-${s.themScore}`).join(' ');
   document.getElementById('graph-set-label').textContent=`Set ${state.currentSet}`;
-  updateSetTabs(); updatePointStrip();
+  updateSetTabs();
 }
 function updateSetTabs(){
   const c=document.getElementById('set-tabs'); c.innerHTML='';
@@ -835,25 +865,15 @@ function updateSetTabs(){
   cur.className='set-tab active'; cur.textContent=`S${state.currentSet}`;
   c.appendChild(cur);
 }
-function updatePointStrip(){
-  const strip=document.getElementById('point-strip'); strip.innerHTML='';
-  state.points.forEach((p,i)=>{
-    const pill=document.createElement('div');
-    const isLast=i===state.points.length-1;
-    pill.className=`point-pill ${p.team==='us'?'us-point':'them-point'}${isLast?' last':''}`;
-    pill.textContent=(p.type||'—').substring(0,3);
-    strip.appendChild(pill);
-  });
-}
 
 /* GRAPH */
 function drawGraph(){
   const canvas=document.getElementById('graph-canvas');
   const area=document.getElementById('graph-area');
+  if(area.classList.contains('graph-hidden')) return;
   const hdrH=area.querySelector('.graph-header').offsetHeight;
-  const strH=area.querySelector('.point-strip-wrap').offsetHeight;
   const W=area.clientWidth;
-  const H=Math.max(area.clientHeight-hdrH-strH,50);
+  const H=Math.max(area.clientHeight-hdrH,50);
   canvas.width=W; canvas.height=H;
   const ctx=canvas.getContext('2d');
   ctx.clearRect(0,0,W,H);
@@ -861,25 +881,29 @@ function drawGraph(){
   const total=Math.max(pts.length+5,30);
   const midY=H/2;
   const maxDelta=Math.max(15,...pts.map(p=>Math.abs(p.usScore-p.themScore)));
-  const yScale=(midY-14)/maxDelta;
+  const yScale=(midY-58)/maxDelta; // room for serve bars + labels
   const xStep=W/total;
 
+  // Grid
   ctx.strokeStyle='rgba(37,45,61,0.8)'; ctx.lineWidth=1;
   for(let d=5;d<=maxDelta;d+=5){
     [midY-d*yScale,midY+d*yScale].forEach(y=>{ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();});
   }
   for(let r=5;r<=total;r+=5){const x=r*xStep;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
 
+  // Zone fills
   if(pts.length>1){
     const path=()=>{ctx.beginPath();ctx.moveTo(0,midY);pts.forEach((p,i)=>ctx.lineTo((i+1)*xStep,midY-(p.usScore-p.themScore)*yScale));ctx.lineTo(pts.length*xStep,midY);ctx.closePath();};
     path();const g1=ctx.createLinearGradient(0,0,0,midY);g1.addColorStop(0,'rgba(224,64,251,0.2)');g1.addColorStop(1,'rgba(224,64,251,0.02)');ctx.fillStyle=g1;ctx.fill();
     path();const g2=ctx.createLinearGradient(0,midY,0,H);g2.addColorStop(0,'rgba(245,197,66,0.02)');g2.addColorStop(1,'rgba(245,197,66,0.2)');ctx.fillStyle=g2;ctx.fill();
   }
 
+  // Center line
   ctx.strokeStyle='rgba(255,255,255,0.2)';ctx.lineWidth=1.5;ctx.setLineDash([5,4]);
   ctx.beginPath();ctx.moveTo(0,midY);ctx.lineTo(W,midY);ctx.stroke();ctx.setLineDash([]);
 
   if(pts.length>0){
+    // Trend line
     ctx.lineWidth=2.5;ctx.lineJoin='round';
     let px=0,py=midY;
     pts.forEach((p,i)=>{
@@ -887,17 +911,130 @@ function drawGraph(){
       ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(x,y);
       ctx.strokeStyle=p.team==='us'?'#e040fb':'#f5c542';ctx.stroke();px=x;py=y;
     });
+
+    // Dots
     pts.forEach((p,i)=>{
       const x=(i+1)*xStep,y=midY-(p.usScore-p.themScore)*yScale;
       ctx.beginPath();ctx.arc(x,y,i===pts.length-1?5:2.5,0,Math.PI*2);
       ctx.fillStyle=p.team==='us'?'#e040fb':'#f5c542';ctx.fill();
     });
+
+    // ── Serve bars at top (CCA) and bottom (Opp) ──
+    // Group consecutive points by same server into runs
+    if(pts.length>0){
+      const BAR_H = 32;
+      const BAR_TOP_Y = 2;      // CCA serve bar: top of canvas
+      const BAR_BOT_Y = H - BAR_H - 2; // Opp serve bar: bottom of canvas
+
+      // Build serve runs
+      let sRuns = [];
+      let sStart = 0, sServer = pts[0].serving, sPlayer = pts[0].serverPlayer;
+      for(let i=1;i<pts.length;i++){
+        if(pts[i].serving !== sServer){
+          sRuns.push({start:sStart,end:i-1,server:sServer,player:sPlayer});
+          sStart=i; sServer=pts[i].serving; sPlayer=pts[i].serverPlayer;
+        }
+      }
+      sRuns.push({start:sStart,end:pts.length-1,server:sServer,player:sPlayer});
+
+      sRuns.forEach(run=>{
+        const isUs = run.server==='us';
+        const color = isUs ? '#e040fb' : '#f5c542';
+        const bgColor = isUs ? 'rgba(224,64,251,0.15)' : 'rgba(245,197,66,0.15)';
+        const x1 = (run.start+1)*xStep - xStep*0.5;
+        const x2 = (run.end+1)*xStep + xStep*0.5;
+        const barW = x2 - x1;
+        const midX = x1 + barW/2;
+        const barY = isUs ? BAR_TOP_Y : BAR_BOT_Y;
+
+        // Background pill
+        ctx.fillStyle = bgColor;
+        ctx.beginPath();
+        ctx.roundRect(x1, barY, barW, BAR_H, 4);
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.roundRect(x1, barY, barW, BAR_H, 4);
+        ctx.stroke();
+
+        // Player label for this run
+        const playerLabel = run.player ? `#${run.player}` : (isUs ? state.usName.substring(0,3) : state.themName.substring(0,3));
+
+        // Each point gets its own column: player# on top line, result on bottom line
+        for(let i=run.start;i<=run.end;i++){
+          const px = (i+1)*xStep;
+          const sr = pts[i].serveResult || '✓';
+          ctx.fillStyle = color;
+          ctx.font = 'bold 13px DM Mono,monospace';
+          ctx.textAlign = 'center';
+          // Top line: player label
+          ctx.fillText(playerLabel, px, barY+14);
+          // Bottom line: serve result
+          ctx.fillText(sr, px, barY+BAR_H-4);
+        }
+      });
+    }
+
+    // ── Rotated point labels (reason + player#) above/below each dot ──
     pts.forEach((p,i)=>{
+      if(!p.type && !p.playerNum) return;
       const x=(i+1)*xStep;
-      ctx.fillStyle=p.serving==='us'?'rgba(224,64,251,0.7)':'rgba(245,197,66,0.7)';
-      ctx.fillRect(x-1,H-4,2,4);
+      const dotY=midY-(p.usScore-p.themScore)*yScale;
+      const isError = p.type && FAULT_TYPES.has(p.type);
+      // Color: errors show fault team color, normal points show scoring team color
+      const faultTeam = isError ? (p.team==='us' ? 'them' : 'us') : p.team;
+      const color = faultTeam==='us' ? '#e040fb' : '#f5c542';
+      // Position: CCA color (fuchsia) always above, Opp color (gold) always below
+      const above = faultTeam==='us';
+      const label=[p.type||'', p.playerNum?`#${p.playerNum}`:''].filter(Boolean).join(' ');
+      ctx.save();
+      ctx.translate(x, above ? dotY-8 : dotY+8);
+      ctx.rotate(-Math.PI/2);
+      ctx.font='bold 14px DM Mono,monospace';
+      ctx.fillStyle=color;
+      ctx.textAlign= above ? 'left' : 'right';
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+    });
+
+    // ── Run streak labels ──
+    // Compute runs: consecutive points by same team
+    const runs=[];
+    let runStart=0, runTeam=pts[0].team, runLen=1;
+    for(let i=1;i<pts.length;i++){
+      if(pts[i].team===runTeam){
+        runLen++;
+      } else {
+        if(runLen>=2) runs.push({start:runStart,end:i-1,team:runTeam,len:runLen});
+        runStart=i; runTeam=pts[i].team; runLen=1;
+      }
+    }
+    // Push last run
+    if(runLen>=2) runs.push({start:runStart,end:pts.length-1,team:runTeam,len:runLen});
+
+    runs.forEach(run=>{
+      const midI = Math.floor((run.start+run.end)/2);
+      const x1=(run.start+1)*xStep;
+      const x2=(run.end+1)*xStep;
+      const midX=(x1+x2)/2;
+      const team=run.team;
+      const color=team==='us'?'#e040fb':'#f5c542';
+      const glow=team==='us'?'rgba(224,64,251,0.25)':'rgba(245,197,66,0.25)';
+      // Underline bar for the run
+      const barY=team==='us'?(midY-maxDelta*yScale-18):(H-10);
+      ctx.fillStyle=glow;
+      ctx.beginPath();
+      ctx.roundRect(x1-2,barY,x2-x1+4,14,4);
+      ctx.fill();
+      ctx.fillStyle=color;
+      ctx.font='bold 9px DM Mono,monospace';
+      ctx.textAlign='center';
+      ctx.fillText(`${run.len}x`,midX,barY+10);
     });
   }
+
+  // Y-axis labels
   ctx.fillStyle='rgba(107,122,153,0.8)';ctx.font='9px DM Mono,monospace';ctx.textAlign='right';
   for(let d=5;d<=maxDelta;d+=5){ctx.fillText(`+${d}`,22,midY-d*yScale+3);ctx.fillText(`-${d}`,22,midY+d*yScale+3);}
   ctx.fillText('0',22,midY-2);
@@ -985,6 +1122,10 @@ function showMatchStats(){
       const kills=pPts.filter(p=>p.type==='KILL').length;
       const errs=pPts.filter(p=>ERROR_TYPES.has(p.type||'')).length;
       const blocks=pPts.filter(p=>p.type==='BLOCK').length;
+      // Serve stats — look up by serverPlayer across all points
+      const servePts=allPts.filter(p=>p.serverPlayer===player.num);
+      const srvIn=servePts.filter(p=>p.serveResult==='✓').length;
+      const srvErr=servePts.filter(p=>p.serveResult==='E').length;
       const row=document.createElement('div');
       row.className='player-stat-row';
       row.innerHTML=`
@@ -995,6 +1136,8 @@ function showMatchStats(){
           <div class="psr-stat kill"><div class="val">${kills}</div><div class="lbl">KILL</div></div>
           <div class="psr-stat"><div class="val">${blocks}</div><div class="lbl">BLK</div></div>
           <div class="psr-stat err"><div class="val">${errs}</div><div class="lbl">ERR</div></div>
+          <div class="psr-stat"><div class="val" style="color:var(--win)">${srvIn}</div><div class="lbl">SRV IN</div></div>
+          <div class="psr-stat err"><div class="val">${srvErr}</div><div class="lbl">SRV ERR</div></div>
         </div>`;
       body.appendChild(row);
     });
@@ -1045,6 +1188,70 @@ window.addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(drawGraph,8
 // Populate team dropdowns and load roster for last used team
 populateTeamSelects();
 updateUI(); requestAnimationFrame(drawGraph);
+
+/* ── SERVICE WORKER (offline support) ── */
+if('serviceWorker' in navigator){
+  // Build SW script as a blob so we don't need a separate file
+  const swCode = `
+const CACHE = 'gamegraph-v1';
+const FONTS = [
+  'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600&display=swap',
+  'https://fonts.gstatic.com'
+];
+
+self.addEventListener('install', e => {
+  e.waitUntil(
+    caches.open(CACHE).then(cache =>
+      // Cache the page itself; fonts cached on first fetch
+      cache.addAll([self.location.origin + self.location.pathname])
+        .catch(()=>{}) // ignore if path unavailable (file://)
+    )
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', e => {
+  e.waitUntil(
+    caches.keys().then(keys =>
+      Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener('fetch', e => {
+  // Network-first for same-origin HTML, cache-first for fonts/assets
+  const url = new URL(e.request.url);
+  const isFont = url.hostname.includes('googleapis.com') || url.hostname.includes('gstatic.com');
+
+  if(isFont){
+    e.respondWith(
+      caches.match(e.request).then(cached => {
+        if(cached) return cached;
+        return fetch(e.request).then(res => {
+          const clone = res.clone();
+          caches.open(CACHE).then(c => c.put(e.request, clone));
+          return res;
+        }).catch(()=> cached);
+      })
+    );
+  } else {
+    e.respondWith(
+      fetch(e.request).then(res => {
+        const clone = res.clone();
+        caches.open(CACHE).then(c => c.put(e.request, clone));
+        return res;
+      }).catch(() => caches.match(e.request))
+    );
+  }
+});
+`;
+  const blob = new Blob([swCode], {type:'application/javascript'});
+  const swUrl = URL.createObjectURL(blob);
+  navigator.serviceWorker.register(swUrl, {scope:'./'})
+    .then(()=>console.log('Game Graph: offline ready'))
+    .catch(()=>{}); // silently skip if unsupported (e.g. local file)
+}
 </script>
 </body>
 </html>
